@@ -71,43 +71,24 @@ src/
 
 ---
 
-## Código de producción (lo que se va a testear)
+## CODIGO DE PRODUCCION (lo que los tests necesitan para compilar)
 
-**Archivo: `model/Cupon.kt`**
-
-```kotlin
-package etec.compras.model
-
-data class Cupon(
-    val codigo: String,
-    val porcentajeDescuento: Double,
-    val subtotalMinimo: Double = 0.0
-)
-```
-
-**Archivo: `exception/PrecondicionInvalidaException.kt`**
+**Archivo nuevo: `CuponInvalidoException.kt`** (carpeta `service`):
 
 ```kotlin
-package etec.compras.exception
-
-class PrecondicionInvalidaException(mensaje: String) : RuntimeException(mensaje)
-```
-
-**Archivo: `exception/CuponInvalidoException.kt`**
-
-```kotlin
-package etec.compras.exception
+package springBoot_Testing.service
 
 class CuponInvalidoException(mensaje: String) : RuntimeException(mensaje)
 ```
 
-**Archivo: `repository/CuponRepository.kt`**
+**Archivo nuevo: `CuponRepository.kt`** (carpeta `service`). Tiene el modelo `Cupon`, la interfaz que se mockea en el test unitario y la implementacion real que usa el test de integracion:
 
 ```kotlin
-package etec.compras.repository
+package springBoot_Testing.service
 
-import etec.compras.model.Cupon
 import org.springframework.stereotype.Repository
+
+data class Cupon(val codigo: String, val porcentaje: Double, val montoMinimo: Double = 0.0)
 
 interface CuponRepository {
     fun buscarPorCodigo(codigo: String): Cupon?
@@ -115,23 +96,23 @@ interface CuponRepository {
 
 @Repository
 class CuponRepositoryEnMemoria : CuponRepository {
-    private val cupones = listOf(
-        Cupon(codigo = "PRIMERA_COMPRA", porcentajeDescuento = 0.15),
-        Cupon(codigo = "BLACK_FRIDAY", porcentajeDescuento = 0.30, subtotalMinimo = 500.0)
-    ).associateBy { it.codigo }
 
-    override fun buscarPorCodigo(codigo: String): Cupon? = cupones[codigo]
+    private val cupones = mapOf(
+        "PRIMERA_COMPRA" to Cupon("PRIMERA_COMPRA", 0.15),
+        "BLACK_FRIDAY" to Cupon("BLACK_FRIDAY", 0.30, 500.0),
+    )
+
+    override fun buscarPorCodigo(codigo: String): Cupon? {
+        return cupones[codigo]
+    }
 }
 ```
 
-**Archivo: `service/ProcesadorDeComprasService.kt`**
+**Archivo nuevo: `ProcesadorDeComprasService.kt`** (carpeta `service`):
 
 ```kotlin
-package etec.compras.service
+package springBoot_Testing.service
 
-import etec.compras.exception.CuponInvalidoException
-import etec.compras.exception.PrecondicionInvalidaException
-import etec.compras.repository.CuponRepository
 import org.springframework.stereotype.Service
 
 @Service
@@ -139,35 +120,40 @@ class ProcesadorDeComprasService(
     private val cuponRepository: CuponRepository
 ) {
 
-    fun calcularMontoFinal(subtotal: Double, codigoCupon: String? = null): Double {
-        if (subtotal <= 0.0) {
+    fun calcularMontoFinal(subtotal: Double, codigoCupon: String): Double {
+        // Precondicion: el monto total tiene que ser mayor a cero
+        if (subtotal <= 0) {
             throw PrecondicionInvalidaException("El monto total de la compra debe ser mayor a cero")
         }
-        if (codigoCupon == null) return subtotal
 
+        // El cupon tiene que existir
         val cupon = cuponRepository.buscarPorCodigo(codigoCupon)
             ?: throw CuponInvalidoException("El cupón proporcionado no existe")
 
-        if (subtotal <= cupon.subtotalMinimo) {
-            throw CuponInvalidoException(
-                "El cupón $codigoCupon solo es válido para subtotales mayores a ${cupon.subtotalMinimo}"
-            )
+        // BLACK_FRIDAY solo es valido si el subtotal supera los 500.0
+        if (subtotal <= cupon.montoMinimo) {
+            throw CuponInvalidoException("El cupón no es válido para este monto")
         }
-        return subtotal - subtotal * cupon.porcentajeDescuento
+
+        return subtotal * (1 - cupon.porcentaje)
     }
 }
 ```
 
-**Archivo: `controller/ComprasController.kt`**
+Si el cupon exige un minimo y no se cumple, el enunciado no dice que pasa. Aca se rechaza con `CuponInvalidoException`. Si el profe pide que simplemente no aplique descuento, cambia el `throw` de ese `if` por `return subtotal`.
+
+**Archivo nuevo: `ComprasController.kt`** (carpeta `controlador`):
 
 ```kotlin
-package etec.compras.controller
+package springBoot_Testing.controlador
 
-import etec.compras.service.ProcesadorDeComprasService
+import org.springframework.http.ResponseEntity
 import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.RequestMapping
 import org.springframework.web.bind.annotation.RequestParam
 import org.springframework.web.bind.annotation.RestController
+import springBoot_Testing.dto.DescuentoResponseDto
+import springBoot_Testing.service.ProcesadorDeComprasService
 
 @RestController
 @RequestMapping("/api/compras")
@@ -177,124 +163,85 @@ class ComprasController(
 
     @GetMapping("/calcular-descuento")
     fun calcularDescuento(
-        @RequestParam subtotal: Double,
-        @RequestParam(required = false) cupon: String?
-    ): Map<String, Double> {
-        return mapOf("montoFinal" to procesadorService.calcularMontoFinal(subtotal, cupon))
+        @RequestParam("subtotal") subtotal: Double,
+        @RequestParam("cupon") cupon: String
+    ): ResponseEntity<DescuentoResponseDto> {
+        val montoFinal = procesadorService.calcularMontoFinal(subtotal, cupon)
+        return ResponseEntity.ok(DescuentoResponseDto(montoFinal = montoFinal))
     }
 }
 ```
 
-**Archivo: `exception/ManejadorDeErrores.kt`** (traduce las excepciones de negocio a `400 Bad Request` con `{"error": "..."}`)
+**Archivo: `GlobalExceptionHandler.kt`** (carpeta `controlador`). Ya existe. Hace falta sumarle el manejo del cupon inexistente (Criterio D). Agrega este `import` junto a los otros:
 
 ```kotlin
-package etec.compras.exception
+import springBoot_Testing.service.CuponInvalidoException
+```
 
-import org.springframework.http.ResponseEntity
-import org.springframework.web.bind.annotation.ExceptionHandler
-import org.springframework.web.bind.annotation.RestControllerAdvice
+Y este metodo **al final de la clase, antes de la ultima `}`**:
 
-@RestControllerAdvice
-class ManejadorDeErrores {
-
-    @ExceptionHandler(CuponInvalidoException::class, PrecondicionInvalidaException::class)
-    fun manejarErroresDeNegocio(ex: RuntimeException): ResponseEntity<Map<String, String>> {
-        return ResponseEntity.badRequest().body(mapOf("error" to (ex.message ?: "Error de negocio")))
+```kotlin
+    @ExceptionHandler(CuponInvalidoException::class)
+    fun manejarCuponInvalido(ex: CuponInvalidoException): ResponseEntity<ErrorResponseDto> {
+        val cuerpoError = ErrorResponseDto(error = ex.message ?: "Cupón inválido")
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(cuerpoError)
     }
-}
 ```
 
 ---
 
-## PARTE 1: Pruebas Unitarias Puras (Criterios A y B)
+## PARTE 1: Pruebas unitarias puras (Criterios A y B)
 
-**Archivo: `ProcesadorDeComprasUnitTest.kt`** (en `src/test/kotlin/etec/compras/`). No levanta Spring: el repositorio se simula con MockK.
+**Archivo nuevo: `ProcesadorDeComprasUnitTest.kt`** (carpeta de tests `service`). Sin Spring, con `mockk()` para `CuponRepository`:
 
 ```kotlin
-package etec.compras
+package springBoot_Testing.service
 
-import etec.compras.exception.CuponInvalidoException
-import etec.compras.exception.PrecondicionInvalidaException
-import etec.compras.model.Cupon
-import etec.compras.repository.CuponRepository
-import etec.compras.service.ProcesadorDeComprasService
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.BehaviorSpec
 import io.kotest.matchers.shouldBe
 import io.mockk.every
 import io.mockk.mockk
-import io.mockk.verify
 
 class ProcesadorDeComprasUnitTest : BehaviorSpec({
 
+    // Doble de prueba: el repositorio real NUNCA se usa en este test
     val cuponRepository = mockk<CuponRepository>()
     val procesador = ProcesadorDeComprasService(cuponRepository)
 
-    // ---------- Criterio A: Validación de montos mínimos ----------
+    // ---------- Criterio A ----------
     Given("un servicio de procesamiento de compras") {
 
         When("se intenta procesar una orden con un monto total de 0.0") {
-            Then("lanza PrecondicionInvalidaException indicando que el monto debe ser mayor a cero") {
-                val ex = shouldThrow<PrecondicionInvalidaException> {
-                    procesador.calcularMontoFinal(0.0)
+            Then("debe lanzar PrecondicionInvalidaException con el mensaje esperado") {
+                val excepcion = shouldThrow<PrecondicionInvalidaException> {
+                    procesador.calcularMontoFinal(0.0, "PRIMERA_COMPRA")
                 }
-                ex.message shouldBe "El monto total de la compra debe ser mayor a cero"
+                excepcion.message shouldBe "El monto total de la compra debe ser mayor a cero"
             }
         }
 
-        When("se intenta procesar una orden con un monto total negativo") {
-            Then("lanza PrecondicionInvalidaException indicando que el monto debe ser mayor a cero") {
-                val ex = shouldThrow<PrecondicionInvalidaException> {
-                    procesador.calcularMontoFinal(-50.0)
+        When("se intenta procesar una orden con un monto total negativo (-50.0)") {
+            Then("debe lanzar PrecondicionInvalidaException con el mensaje esperado") {
+                val excepcion = shouldThrow<PrecondicionInvalidaException> {
+                    procesador.calcularMontoFinal(-50.0, "PRIMERA_COMPRA")
                 }
-                ex.message shouldBe "El monto total de la compra debe ser mayor a cero"
+                excepcion.message shouldBe "El monto total de la compra debe ser mayor a cero"
             }
         }
     }
 
-    // ---------- Criterio B: Regla del cupón BLACK_FRIDAY ----------
+    // ---------- Criterio B ----------
     Given("un carrito con un subtotal de 600.0 y el cupón BLACK_FRIDAY") {
-
-        And("el repositorio conoce el cupón BLACK_FRIDAY (30%, mínimo 500.0)") {
-            every {
-                cuponRepository.buscarPorCodigo("BLACK_FRIDAY")
-            } returns Cupon("BLACK_FRIDAY", 0.30, 500.0)
-
-            When("se calcula el monto final de la compra") {
-                val total = procesador.calcularMontoFinal(600.0, "BLACK_FRIDAY")
-
-                Then("se aplica el 30% de descuento y el total es 420.0") {
-                    total shouldBe 420.0
-                    verify { cuponRepository.buscarPorCodigo("BLACK_FRIDAY") }
-                }
-            }
-        }
-    }
-
-    // ---------- Casos borde (extra) ----------
-    Given("un subtotal de exactamente 500.0 y el cupón BLACK_FRIDAY") {
         every {
             cuponRepository.buscarPorCodigo("BLACK_FRIDAY")
         } returns Cupon("BLACK_FRIDAY", 0.30, 500.0)
 
-        When("se calcula el monto final") {
-            Then("lanza CuponInvalidoException porque el subtotal debe SUPERAR los 500.0") {
-                shouldThrow<CuponInvalidoException> {
-                    procesador.calcularMontoFinal(500.0, "BLACK_FRIDAY")
-                }
-            }
-        }
-    }
+        When("se calcula el monto final de la compra") {
+            val montoFinal = procesador.calcularMontoFinal(600.0, "BLACK_FRIDAY")
 
-    Given("un cupón que no existe en el repositorio") {
-        every { cuponRepository.buscarPorCodigo("INVENTADO") } returns null
-
-        When("se calcula el monto final") {
-            Then("lanza CuponInvalidoException con el mensaje 'El cupón proporcionado no existe'") {
-                val ex = shouldThrow<CuponInvalidoException> {
-                    procesador.calcularMontoFinal(100.0, "INVENTADO")
-                }
-                ex.message shouldBe "El cupón proporcionado no existe"
+            Then("se aplica el 30% de descuento y el total es 420.0") {
+                montoFinal shouldBe 420.0
             }
         }
     }
@@ -303,157 +250,138 @@ class ProcesadorDeComprasUnitTest : BehaviorSpec({
 
 ---
 
-## PARTE 2: Test de Capa Focalizado, Slice Test (Criterios C y D)
+## PARTE 2: Test de capa focalizado, slice test (Criterios C y D)
 
-**Archivo: `ComprasControllerSliceTest.kt`** (en `src/test/kotlin/etec/compras/`). Solo se levanta la capa web: el servicio es un `@MockkBean`.
+**Archivo nuevo: `ComprasControllerSliceTest.kt`** (carpeta de tests `controlador`). `@WebMvcTest` con el servicio mockeado por `@MockkBean`:
 
 ```kotlin
-package etec.compras
+package springBoot_Testing.controlador
 
 import com.ninjasquad.springmockk.MockkBean
-import etec.compras.controller.ComprasController
-import etec.compras.exception.CuponInvalidoException
-import etec.compras.service.ProcesadorDeComprasService
 import io.kotest.core.spec.style.BehaviorSpec
-import io.kotest.extensions.spring.SpringExtension
 import io.mockk.every
-import io.mockk.verify
-import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest
+import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest
 import org.springframework.test.web.servlet.MockMvc
-import org.springframework.test.web.servlet.get
+import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get
+import org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath
+import org.springframework.test.web.servlet.result.MockMvcResultMatchers.status
+import springBoot_Testing.service.CuponInvalidoException
+import springBoot_Testing.service.ProcesadorDeComprasService
 
 @WebMvcTest(ComprasController::class)
 class ComprasControllerSliceTest(
-    private val mockMvc: MockMvc,
-    @MockkBean private val procesadorService: ProcesadorDeComprasService
+    private val navegador: MockMvc,
+    @MockkBean private val procesadorService: ProcesadorDeComprasService,
 ) : BehaviorSpec({
 
-    // ---------- Criterio C: consulta de descuentos ----------
     Given("el endpoint GET /api/compras/calcular-descuento") {
 
-        When("se consulta con subtotal=100.0 y cupon=PRIMERA_COMPRA") {
+        // ---------- Criterio C: flujo exitoso ----------
+        And("un subtotal de 100.0 con el cupón PRIMERA_COMPRA") {
             every {
                 procesadorService.calcularMontoFinal(100.0, "PRIMERA_COMPRA")
             } returns 85.0
 
-            val resultado = mockMvc.get("/api/compras/calcular-descuento") {
-                param("subtotal", "100.0")
-                param("cupon", "PRIMERA_COMPRA")
-            }
+            When("se consulta con subtotal=100.0 y cupon=PRIMERA_COMPRA") {
+                val respuesta = navegador.perform(
+                    get("/api/compras/calcular-descuento")
+                        .param("subtotal", "100.0")
+                        .param("cupon", "PRIMERA_COMPRA")
+                )
 
-            Then("responde 200 OK con el JSON {\"montoFinal\": 85.0}") {
-                resultado.andExpect {
-                    status { isOk() }
-                    jsonPath("$.montoFinal") { value(85.0) }
+                Then("la API responde con status 200 OK") {
+                    respuesta.andExpect(status().isOk)
                 }
-                verify(exactly = 1) {
-                    procesadorService.calcularMontoFinal(100.0, "PRIMERA_COMPRA")
+
+                And("el cuerpo JSON contiene montoFinal igual a 85.0") {
+                    respuesta.andExpect(jsonPath("$.montoFinal").value(85.0))
                 }
             }
         }
-    }
 
-    // ---------- Criterio D: cupones inexistentes ----------
-    Given("el endpoint GET /api/compras/calcular-descuento") {
-
-        When("se envía un cupón que no existe (cupon=INVENTADO)") {
+        // ---------- Criterio D: cupon inexistente ----------
+        And("un cupón que no existe (INVENTADO)") {
             every {
                 procesadorService.calcularMontoFinal(100.0, "INVENTADO")
             } throws CuponInvalidoException("El cupón proporcionado no existe")
 
-            val resultado = mockMvc.get("/api/compras/calcular-descuento") {
-                param("subtotal", "100.0")
-                param("cupon", "INVENTADO")
-            }
+            When("se consulta con subtotal=100.0 y cupon=INVENTADO") {
+                val respuesta = navegador.perform(
+                    get("/api/compras/calcular-descuento")
+                        .param("subtotal", "100.0")
+                        .param("cupon", "INVENTADO")
+                )
 
-            Then("responde 400 Bad Request con {\"error\": \"El cupón proporcionado no existe\"}") {
-                resultado.andExpect {
-                    status { isBadRequest() }
-                    jsonPath("$.error") { value("El cupón proporcionado no existe") }
+                Then("la API responde con status 400 Bad Request") {
+                    respuesta.andExpect(status().isBadRequest)
+                }
+
+                And("el JSON incluye el campo error con el mensaje esperado") {
+                    respuesta.andExpect(jsonPath("$.error").value("El cupón proporcionado no existe"))
                 }
             }
         }
     }
-}) {
-    override fun extensions() = listOf(SpringExtension)
-}
+})
 ```
-
-> `@WebMvcTest` incluye automáticamente el `@RestControllerAdvice` (`ManejadorDeErrores`), por eso el `throws` del mock termina en un `400` con el JSON de error.
 
 ---
 
-## PARTE 3: Test de Integración Global, End-to-End
+## PARTE 3: Test de integracion global (end-to-end)
 
-**Archivo: `ProcesamientoDeComprasIntegrationTest.kt`** (en `src/test/kotlin/etec/compras/`). Se levanta el contexto completo de Spring. **No hay `@MockkBean` ni `every`**: Controller → Service → Repositorio → Dominio colaboran de verdad.
+**Archivo nuevo: `ProcesamientoDeComprasIntegrationTest.kt`** (carpeta de tests `controlador`). **Sin `@MockkBean` y sin `every`**: usa el servicio y el repositorio reales.
 
 ```kotlin
-package etec.compras
+package springBoot_Testing.controlador
 
 import io.kotest.core.spec.style.BehaviorSpec
-import io.kotest.extensions.spring.SpringExtension
-import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc
 import org.springframework.boot.test.context.SpringBootTest
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc
 import org.springframework.test.web.servlet.MockMvc
-import org.springframework.test.web.servlet.get
+import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get
+import org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath
+import org.springframework.test.web.servlet.result.MockMvcResultMatchers.status
 
 @SpringBootTest
 @AutoConfigureMockMvc
 class ProcesamientoDeComprasIntegrationTest(
-    private val mockMvc: MockMvc
+    private val navegador: MockMvc
 ) : BehaviorSpec({
 
-    Given("un cliente que compra por un subtotal de 1000.0") {
+    Given("el sistema completo funcionando con sus servicios y reglas reales") {
 
-        And("aplica el cupón BLACK_FRIDAY") {
+        When("un cliente compra por un subtotal de 1000.0 aplicando el cupón BLACK_FRIDAY") {
+            val respuesta = navegador.perform(
+                get("/api/compras/calcular-descuento")
+                    .param("subtotal", "1000.0")
+                    .param("cupon", "BLACK_FRIDAY")
+            )
 
-            When("consulta GET /api/compras/calcular-descuento") {
-                val resultado = mockMvc.get("/api/compras/calcular-descuento") {
-                    param("subtotal", "1000.0")
-                    param("cupon", "BLACK_FRIDAY")
-                }
-
-                Then("responde 200 OK con un montoFinal de 700.0") {
-                    resultado.andExpect {
-                        status { isOk() }
-                        jsonPath("$.montoFinal") { value(700.0) }
-                    }
-                }
+            Then("todas las capas colaboran y la API responde 200 OK") {
+                respuesta.andExpect(status().isOk)
             }
-        }
 
-        And("aplica un cupón inexistente") {
-
-            When("consulta GET /api/compras/calcular-descuento") {
-                val resultado = mockMvc.get("/api/compras/calcular-descuento") {
-                    param("subtotal", "1000.0")
-                    param("cupon", "INVENTADO")
-                }
-
-                Then("responde 400 Bad Request con el mensaje de error de negocio") {
-                    resultado.andExpect {
-                        status { isBadRequest() }
-                        jsonPath("$.error") { value("El cupón proporcionado no existe") }
-                    }
-                }
+            And("el montoFinal es 700.0") {
+                respuesta.andExpect(jsonPath("$.montoFinal").value(700.0))
             }
         }
     }
-}) {
-    override fun extensions() = listOf(SpringExtension)
-}
+})
 ```
 
 ---
 
-## Comandos para ejecutar los tests
+## RESUMEN RAPIDO (para no perderte en el examen)
 
-```bash
-# Todos los tests
-./mvnw test
+| Parte | Clase de test | Anotaciones | Mock | Criterios |
+|-------|---------------|-------------|------|-----------|
+| 1 | `ProcesadorDeComprasUnitTest` | ninguna (sin Spring) | `mockk<CuponRepository>()` + `every` | A, B |
+| 2 | `ComprasControllerSliceTest` | `@WebMvcTest(ComprasController::class)` | `@MockkBean` + `every ... returns / throws` | C, D |
+| 3 | `ProcesamientoDeComprasIntegrationTest` | `@SpringBootTest` + `@AutoConfigureMockMvc` | **ninguno** | caso de $1000 con BLACK_FRIDAY |
 
-# Solo una parte
-./mvnw test -Dtest=ProcesadorDeComprasUnitTest
-./mvnw test -Dtest=ComprasControllerSliceTest
-./mvnw test -Dtest=ProcesamientoDeComprasIntegrationTest
-```
+**Si algo no compila, mira esto primero:**
+
+- `shouldThrow` se importa de `io.kotest.assertions.throwables.shouldThrow`.
+- `@MockkBean` es de `com.ninjasquad.springmockk.MockkBean`.
+- En Spring Boot 4, `@WebMvcTest` y `@AutoConfigureMockMvc` estan en `org.springframework.boot.webmvc.test.autoconfigure`.
+- Todos los archivos en el mismo package `springBoot_Testing...`, si no, `@SpringBootTest` no encuentra la aplicacion.
