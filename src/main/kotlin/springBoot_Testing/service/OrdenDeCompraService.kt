@@ -1,16 +1,15 @@
-package com.example.demo
+package springBoot_Testing.service
+
 data class Item(val nombre: String, val precio: Int)
 
-class OrdenDeCompra() {
-    val items = mutableListOf<Item>()
-    fun agregarItem(item: Item){
-    this.items.add(item)
+class OrdenDeCompra {
+    private val items = mutableListOf<Item>()
 
+    fun agregarItem(item: Item) {
+        items.add(item)
     }
-    fun calcularTotal():Int {
-        return this.items.map {
-            it.precio
-        }.sum()
-        TODO("calcular suma")
+
+    fun calcularTotal(): Int {
+        return items.sumOf { it.precio }
     }
 }

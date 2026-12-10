@@ -51,6 +51,20 @@
 	<version>${kotest.version}</version>
 	<scope>test</scope>
 </dependency>
+
+<dependency>
+	<groupId>io.kotest</groupId>
+	<artifactId>kotest-extensions-spring-jvm</artifactId>
+	<version>${kotest.version}</version>
+	<scope>test</scope>
+</dependency>
+
+<dependency>
+	<groupId>io.kotest</groupId>
+	<artifactId>kotest-runner-junit5-jvm</artifactId>
+	<version>${kotest.version}</version>
+	<scope>test</scope>
+</dependency>
 		<dependency>
 			<groupId>org.springframework.boot</groupId>
 			<artifactId>spring-boot-starter-webmvc</artifactId>
@@ -91,14 +105,6 @@
             <artifactId>mockk-jvm</artifactId>
             <version>${mockk.version}</version>
             <scope>test</scope>
-        </dependency>
-        <!-- Otras dependencias -->
-        <!-- Ninja dependencies -->
-        <dependency>
-          <groupId>com.ninja-squad</groupId>
-          <artifactId>springmockk</artifactId>
-          <version>5.0.1</version>
-          <scope>test</scope>
         </dependency>
 	</dependencies>
 
